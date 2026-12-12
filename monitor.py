@@ -474,7 +474,7 @@ async def airtouch_action(host: str, turn_on: bool, mode: str | None, dry_run: b
     discovered = False
     last_err: Exception | None = None
 
-    for attempt in range(1, retries + 1):
+    for attempt in range(1, max(1, retries) + 1):
         for cand in list(candidates):
             try:
                 was_on, now_on = await asyncio.wait_for(

@@ -331,6 +331,14 @@ class AirTouchActionTests(unittest.TestCase):
                                     retries=2, delay=0, auto_discover=False)
         self.assertEqual(len(calls), 2)
 
+    def test_zero_retries_still_tries_once(self):
+        try_host = mock.AsyncMock(return_value=(True, False))
+        with mock.patch.object(monitor, "_try_host", try_host):
+            result = monitor.do_airtouch("10.0.0.5", turn_on=False, mode=None, dry_run=False,
+                                         retries=0, delay=0, auto_discover=False)
+        self.assertEqual(result, (True, False, "10.0.0.5"))
+        try_host.assert_awaited_once()
+
     def switch(self, ac, first_read=None):
         """Run do_airtouch (turn OFF) against a fake airtouch2 client holding `ac`."""
         client = mock.MagicMock()
