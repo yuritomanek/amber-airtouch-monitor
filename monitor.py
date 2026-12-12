@@ -755,8 +755,8 @@ def _evaluate_ac(cfg: Config, state: dict, data: AmberData | None) -> dict:
                 return state
             state["state"] = STATE_CURTAILED
             state["we_turned_off"] = bool(was_on)  # only restore if we actually turned it off
-            state["last_action_ts"] = now_iso()
             if was_on:
+                state["last_action_ts"] = now_iso()  # only a real switch starts the cooldown
                 logging.warning("AC turned OFF (was on).")
             else:
                 logging.info("AC was already off; will not auto turn it on later.")

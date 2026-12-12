@@ -255,6 +255,14 @@ class EvaluateOnceTests(unittest.TestCase):
         do_ac.assert_not_called()
         self.assertEqual(new["state"], monitor.STATE_NORMAL)
 
+    def test_curtail_without_switching_does_not_start_cooldown(self):
+        state, _ = self.run_cycle(self.cfg, normal_state(), make_data(120),
+                                  ac=(False, False, "10.0.0.5"))
+        self.assertEqual(state["state"], monitor.STATE_CURTAILED)
+        # Prices fall straight away: back to NORMAL, ready for the next spike.
+        state, _ = self.run_cycle(self.cfg, state, make_data(70))
+        self.assertEqual(state["state"], monitor.STATE_NORMAL)
+
     def test_restore_without_switching_does_not_start_cooldown(self):
         state, _ = self.run_cycle(self.cfg, curtailed_state(we_turned_off=False), make_data(70))
         self.assertEqual(state["state"], monitor.STATE_NORMAL)
