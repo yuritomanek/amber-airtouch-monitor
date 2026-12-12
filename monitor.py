@@ -474,7 +474,7 @@ async def airtouch_action(host: str, turn_on: bool, mode: str | None, dry_run: b
     discovered = False
     last_err: Exception | None = None
 
-    for attempt in range(1, retries + 1):
+    for attempt in range(1, max(1, retries) + 1):
         for cand in list(candidates):
             try:
                 was_on, now_on = await asyncio.wait_for(
@@ -755,8 +755,8 @@ def _evaluate_ac(cfg: Config, state: dict, data: AmberData | None) -> dict:
                 return state
             state["state"] = STATE_CURTAILED
             state["we_turned_off"] = bool(was_on)  # only restore if we actually turned it off
-            state["last_action_ts"] = now_iso()
             if was_on:
+                state["last_action_ts"] = now_iso()  # only a real switch starts the cooldown
                 logging.warning("AC turned OFF (was on).")
             else:
                 logging.info("AC was already off; will not auto turn it on later.")
@@ -785,11 +785,11 @@ def _evaluate_ac(cfg: Config, state: dict, data: AmberData | None) -> dict:
                     state["pending_action"] = True
                     return state
                 logging.warning("AC turned back ON.")
+                state["last_action_ts"] = now_iso()  # only a real switch starts the cooldown
             else:
                 logging.info("Cheap again, but we did not turn the AC off, so leaving it.")
             state["state"] = STATE_NORMAL
             state["we_turned_off"] = False
-            state["last_action_ts"] = now_iso()
 
     return state
 

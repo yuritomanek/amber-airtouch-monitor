@@ -255,6 +255,21 @@ class EvaluateOnceTests(unittest.TestCase):
         do_ac.assert_not_called()
         self.assertEqual(new["state"], monitor.STATE_NORMAL)
 
+    def test_curtail_without_switching_does_not_start_cooldown(self):
+        state, _ = self.run_cycle(self.cfg, normal_state(), make_data(120),
+                                  ac=(False, False, "10.0.0.5"))
+        self.assertEqual(state["state"], monitor.STATE_CURTAILED)
+        # Prices fall straight away: back to NORMAL, ready for the next spike.
+        state, _ = self.run_cycle(self.cfg, state, make_data(70))
+        self.assertEqual(state["state"], monitor.STATE_NORMAL)
+
+    def test_restore_without_switching_does_not_start_cooldown(self):
+        state, _ = self.run_cycle(self.cfg, curtailed_state(we_turned_off=False), make_data(70))
+        self.assertEqual(state["state"], monitor.STATE_NORMAL)
+        # The user turns the heat on and the next spike arrives straight away.
+        _, do_ac = self.run_cycle(self.cfg, state, make_data(150))
+        do_ac.assert_called_once()
+
     def test_between_thresholds_stays_curtailed(self):
         new, do_ac = self.run_cycle(self.cfg, curtailed_state(), make_data(90))
         do_ac.assert_not_called()
@@ -323,6 +338,14 @@ class AirTouchActionTests(unittest.TestCase):
                 monitor.do_airtouch("10.0.0.5", turn_on=False, mode=None, dry_run=False,
                                     retries=2, delay=0, auto_discover=False)
         self.assertEqual(len(calls), 2)
+
+    def test_zero_retries_still_tries_once(self):
+        try_host = mock.AsyncMock(return_value=(True, False))
+        with mock.patch.object(monitor, "_try_host", try_host):
+            result = monitor.do_airtouch("10.0.0.5", turn_on=False, mode=None, dry_run=False,
+                                         retries=0, delay=0, auto_discover=False)
+        self.assertEqual(result, (True, False, "10.0.0.5"))
+        try_host.assert_awaited_once()
 
     def switch(self, ac, first_read=None):
         """Run do_airtouch (turn OFF) against a fake airtouch2 client holding `ac`."""
