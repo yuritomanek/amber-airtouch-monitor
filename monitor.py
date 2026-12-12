@@ -330,6 +330,9 @@ def forecast_is_risky(cfg: Config, forecasts: list[tuple[float, str]]) -> str | 
 # AirTouch: discovery (find the unit if its IP changed)
 # --------------------------------------------------------------------------
 AIRTOUCH_PORT = 9200
+# Cap on one connect-and-switch attempt. airtouch2 reconnects forever if the
+# link drops mid-command, which would otherwise freeze the whole monitor.
+AIRTOUCH_ATTEMPT_TIMEOUT_S = 60
 
 
 async def _port_open(host: str, port: int, timeout: float) -> bool:
@@ -381,8 +384,10 @@ async def discover_airtouch(cidr: str, exclude: str | None = None,
 # --------------------------------------------------------------------------
 # AirTouch: perform an off/on action, returning (was_on, now_on, host_used)
 # --------------------------------------------------------------------------
-async def _try_host(host: str, turn_on: bool, mode: str | None, dry_run: bool) -> tuple[bool, bool]:
-    """One attempt against a single host. Raises on any failure."""
+async def _try_host(host: str, turn_on: bool, mode: str | None, dry_run: bool,
+                    first_read: dict) -> tuple[bool, bool]:
+    """One attempt against a single host. Raises on any failure, including an
+    AC that has not changed state after the command."""
     from airtouch2.at2plus import At2PlusClient
     from airtouch2.protocol.at2plus.enums import AcSetMode
 
@@ -396,7 +401,9 @@ async def _try_host(host: str, turn_on: bool, mode: str | None, dry_run: bool) -
             raise RuntimeError("no aircons discovered")
 
         ac = next(iter(client.aircons_by_id.values()))
-        was_on = ac.is_on()
+        # A retry may land after an earlier attempt already switched the AC, so
+        # report the power state from before the first attempt.
+        was_on = first_read.setdefault("was_on", ac.is_on())
 
         if dry_run:
             mode_note = f" (force {mode} mode)" if (turn_on and mode) else ""
@@ -424,9 +431,12 @@ async def _try_host(host: str, turn_on: bool, mode: str | None, dry_run: bool) -
 
         await asyncio.sleep(3)
         now_on = ac.is_on()
+        if now_on != turn_on:
+            # airtouch2 can drop a command on a flaky link without raising.
+            raise RuntimeError(f"AC still {'ON' if now_on else 'OFF'} after the command")
         await client.stop()
         return was_on, now_on
-    except Exception:
+    except BaseException:  # also on the timeout's cancel, so the client stops reconnecting
         try:
             await client.stop()
         except Exception:
@@ -436,10 +446,14 @@ async def _try_host(host: str, turn_on: bool, mode: str | None, dry_run: bool) -
 
 async def airtouch_action(host: str, turn_on: bool, mode: str | None, dry_run: bool,
                           retries: int = 3, delay: float = 5.0,
-                          auto_discover: bool = True, cidr: str | None = None
-                          ) -> tuple[bool, bool, str]:
+                          auto_discover: bool = True, cidr: str | None = None,
+                          first_read: dict | None = None) -> tuple[bool, bool, str]:
     """Turn the AC on or off, with connection retries and optional LAN discovery
-    if the configured IP stops answering. Returns (was_on, now_on, host_used)."""
+    if the configured IP stops answering. Returns (was_on, now_on, host_used).
+    first_read keeps the first power reading; pass the same dict to a later
+    retry so was_on still reflects the AC before any attempt."""
+    if first_read is None:
+        first_read = {}
     candidates = [host]
     discovered = False
     last_err: Exception | None = None
@@ -447,7 +461,8 @@ async def airtouch_action(host: str, turn_on: bool, mode: str | None, dry_run: b
     for attempt in range(1, retries + 1):
         for cand in list(candidates):
             try:
-                was_on, now_on = await _try_host(cand, turn_on, mode, dry_run)
+                was_on, now_on = await asyncio.wait_for(
+                    _try_host(cand, turn_on, mode, dry_run, first_read), AIRTOUCH_ATTEMPT_TIMEOUT_S)
                 return was_on, now_on, cand
             except Exception as e:  # noqa: BLE001
                 last_err = e
@@ -479,9 +494,10 @@ async def airtouch_action(host: str, turn_on: bool, mode: str | None, dry_run: b
 
 def do_airtouch(host: str, turn_on: bool, mode: str | None, dry_run: bool,
                 retries: int = 3, delay: float = 5.0,
-                auto_discover: bool = True, cidr: str | None = None) -> tuple[bool, bool, str]:
+                auto_discover: bool = True, cidr: str | None = None,
+                first_read: dict | None = None) -> tuple[bool, bool, str]:
     return asyncio.run(airtouch_action(host, turn_on, mode, dry_run, retries, delay,
-                                       auto_discover, cidr))
+                                       auto_discover, cidr, first_read))
 
 
 # --------------------------------------------------------------------------
@@ -681,6 +697,9 @@ def _evaluate_ac(cfg: Config, state: dict, data: AmberData | None) -> dict:
         price, spot_str, data.estimate, data.duration, data.start,
         data.descriptor, data.spike, fc_summary, state["state"])
 
+    # The first power reading of a failed switch is kept only for its retry.
+    if not state.get("pending_action"):
+        state.pop("ac_first_read", None)
     # Clear the fast-retry flag; it is set again only if an action fails below.
     state["pending_action"] = False
     # Use the last-known-good address (which may have been auto-discovered).
@@ -691,7 +710,9 @@ def _evaluate_ac(cfg: Config, state: dict, data: AmberData | None) -> dict:
         was_on, now_on, used = do_airtouch(
             host, turn_on=turn_on, mode=mode, dry_run=cfg.dry_run,
             retries=cfg.airtouch_connect_retries, delay=cfg.airtouch_retry_delay_s,
-            auto_discover=cfg.airtouch_auto_discover, cidr=cidr)
+            auto_discover=cfg.airtouch_auto_discover, cidr=cidr,
+            first_read=state.setdefault("ac_first_read", {}))
+        state.pop("ac_first_read")
         if used != host:
             logging.warning("AirTouch address changed: %s -> %s. Remembering it.", host, used)
             state["airtouch_host"] = used
