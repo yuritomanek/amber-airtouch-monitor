@@ -785,11 +785,11 @@ def _evaluate_ac(cfg: Config, state: dict, data: AmberData | None) -> dict:
                     state["pending_action"] = True
                     return state
                 logging.warning("AC turned back ON.")
+                state["last_action_ts"] = now_iso()  # only a real switch starts the cooldown
             else:
                 logging.info("Cheap again, but we did not turn the AC off, so leaving it.")
             state["state"] = STATE_NORMAL
             state["we_turned_off"] = False
-            state["last_action_ts"] = now_iso()
 
     return state
 

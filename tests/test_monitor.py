@@ -255,6 +255,13 @@ class EvaluateOnceTests(unittest.TestCase):
         do_ac.assert_not_called()
         self.assertEqual(new["state"], monitor.STATE_NORMAL)
 
+    def test_restore_without_switching_does_not_start_cooldown(self):
+        state, _ = self.run_cycle(self.cfg, curtailed_state(we_turned_off=False), make_data(70))
+        self.assertEqual(state["state"], monitor.STATE_NORMAL)
+        # The user turns the heat on and the next spike arrives straight away.
+        _, do_ac = self.run_cycle(self.cfg, state, make_data(150))
+        do_ac.assert_called_once()
+
     def test_between_thresholds_stays_curtailed(self):
         new, do_ac = self.run_cycle(self.cfg, curtailed_state(), make_data(90))
         do_ac.assert_not_called()
