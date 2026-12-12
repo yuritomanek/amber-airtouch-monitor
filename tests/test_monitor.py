@@ -9,6 +9,7 @@ import asyncio
 import logging
 import os
 import sys
+import tempfile
 import types
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -362,17 +363,26 @@ class AirTouchActionTests(unittest.TestCase):
 
 
 class StatePersistenceTests(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.path = os.path.join(d.name, "state.json")
+
     def test_round_trip_and_corrupt_file(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, "state.json")
+        path = self.path
+        self.assertEqual(monitor.load_state(path)["state"], monitor.STATE_NORMAL)
+        monitor.save_state(path, curtailed_state())
+        self.assertEqual(monitor.load_state(path)["state"], monitor.STATE_CURTAILED)
+        with open(path, "w") as f:
+            f.write("{not json")
+        with self.assertLogs(level="WARNING"):
             self.assertEqual(monitor.load_state(path)["state"], monitor.STATE_NORMAL)
-            monitor.save_state(path, curtailed_state())
-            self.assertEqual(monitor.load_state(path)["state"], monitor.STATE_CURTAILED)
-            with open(path, "w") as f:
-                f.write("{not json")
-            with self.assertLogs(level="WARNING"):
-                self.assertEqual(monitor.load_state(path)["state"], monitor.STATE_NORMAL)
+
+    def test_write_that_dies_midway_keeps_the_previous_state(self):
+        monitor.save_state(self.path, curtailed_state())
+        with self.assertRaises(TypeError):  # json.dump fails after writing part of the file
+            monitor.save_state(self.path, {"state": monitor.STATE_NORMAL, "bad": object()})
+        self.assertEqual(monitor.load_state(self.path)["state"], monitor.STATE_CURTAILED)
 
 
 class AmberSiteCacheTests(unittest.TestCase):

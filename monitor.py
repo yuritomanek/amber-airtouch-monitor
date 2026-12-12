@@ -189,9 +189,15 @@ def load_state(path: str) -> dict:
 
 
 def save_state(path: str, state: dict) -> None:
+    # Write a temp file and swap it in, so a crash or power cut mid-write
+    # leaves the previous state instead of an empty file.
+    tmp = path + ".tmp"
     try:
-        with open(path, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(state, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
     except OSError as e:
         logging.error("Could not write state file %s: %s", path, e)
 
