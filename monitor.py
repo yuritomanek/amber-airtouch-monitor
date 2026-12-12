@@ -330,6 +330,9 @@ def forecast_is_risky(cfg: Config, forecasts: list[tuple[float, str]]) -> str | 
 # AirTouch: discovery (find the unit if its IP changed)
 # --------------------------------------------------------------------------
 AIRTOUCH_PORT = 9200
+# Cap on one connect-and-switch attempt. airtouch2 reconnects forever if the
+# link drops mid-command, which would otherwise freeze the whole monitor.
+AIRTOUCH_ATTEMPT_TIMEOUT_S = 60
 
 
 async def _port_open(host: str, port: int, timeout: float) -> bool:
@@ -426,7 +429,7 @@ async def _try_host(host: str, turn_on: bool, mode: str | None, dry_run: bool) -
         now_on = ac.is_on()
         await client.stop()
         return was_on, now_on
-    except Exception:
+    except BaseException:  # also on the timeout's cancel, so the client stops reconnecting
         try:
             await client.stop()
         except Exception:
@@ -447,7 +450,8 @@ async def airtouch_action(host: str, turn_on: bool, mode: str | None, dry_run: b
     for attempt in range(1, retries + 1):
         for cand in list(candidates):
             try:
-                was_on, now_on = await _try_host(cand, turn_on, mode, dry_run)
+                was_on, now_on = await asyncio.wait_for(
+                    _try_host(cand, turn_on, mode, dry_run), AIRTOUCH_ATTEMPT_TIMEOUT_S)
                 return was_on, now_on, cand
             except Exception as e:  # noqa: BLE001
                 last_err = e

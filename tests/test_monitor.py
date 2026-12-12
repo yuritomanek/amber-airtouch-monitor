@@ -5,6 +5,7 @@ Network calls (Amber API and AirTouch) are mocked, so these run anywhere:
     python3 -m unittest discover -s tests
 """
 
+import asyncio
 import logging
 import os
 import sys
@@ -278,6 +279,24 @@ class EvaluateOnceTests(unittest.TestCase):
                                       ac=(False, True, "10.0.0.5"))
         self.assertTrue(do_ac.call_args.kwargs["turn_on"])
         self.assertEqual(state["state"], monitor.STATE_NORMAL)
+
+
+class AirTouchActionTests(unittest.TestCase):
+    """airtouch_action's retry loop, with _try_host replaced."""
+
+    def test_hung_attempt_times_out_and_is_retried(self):
+        calls = []
+
+        async def hang(*args):
+            calls.append(args)
+            await asyncio.Event().wait()
+
+        with mock.patch.object(monitor, "_try_host", hang), \
+             mock.patch.object(monitor, "AIRTOUCH_ATTEMPT_TIMEOUT_S", 0.01):
+            with self.assertRaises(asyncio.TimeoutError):
+                monitor.do_airtouch("10.0.0.5", turn_on=False, mode=None, dry_run=False,
+                                    retries=2, delay=0, auto_discover=False)
+        self.assertEqual(len(calls), 2)
 
 
 class StatePersistenceTests(unittest.TestCase):
