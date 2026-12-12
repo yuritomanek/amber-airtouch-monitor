@@ -9,6 +9,7 @@ import asyncio
 import logging
 import os
 import sys
+import tempfile
 import types
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -222,6 +223,12 @@ class EvaluateOnceTests(unittest.TestCase):
         self.assertTrue(state["we_turned_off"])
         self.assertNotIn("ac_first_read", state)
 
+    def test_dry_run_switch_marks_the_state(self):
+        new, _ = self.run_cycle(make_cfg(DRY_RUN="true"), normal_state(), make_data(120))
+        self.assertTrue(new["dry_run_switched"])
+        live, _ = self.run_cycle(self.cfg, normal_state(), make_data(120))
+        self.assertNotIn("dry_run_switched", live)
+
     def test_stale_power_reading_is_dropped_when_nothing_is_pending(self):
         state = normal_state()
         state["ac_first_read"] = {"was_on": True}
@@ -362,17 +369,37 @@ class AirTouchActionTests(unittest.TestCase):
 
 
 class StatePersistenceTests(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.path = os.path.join(d.name, "state.json")
+
     def test_round_trip_and_corrupt_file(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, "state.json")
-            self.assertEqual(monitor.load_state(path)["state"], monitor.STATE_NORMAL)
-            monitor.save_state(path, curtailed_state())
-            self.assertEqual(monitor.load_state(path)["state"], monitor.STATE_CURTAILED)
-            with open(path, "w") as f:
-                f.write("{not json")
-            with self.assertLogs(level="WARNING"):
-                self.assertEqual(monitor.load_state(path)["state"], monitor.STATE_NORMAL)
+        path = self.path
+        self.assertEqual(monitor.load_state(path, False)["state"], monitor.STATE_NORMAL)
+        monitor.save_state(path, curtailed_state())
+        self.assertEqual(monitor.load_state(path, False)["state"], monitor.STATE_CURTAILED)
+        with open(path, "w") as f:
+            f.write("{not json")
+        with self.assertLogs(level="WARNING"):
+            self.assertEqual(monitor.load_state(path, False)["state"], monitor.STATE_NORMAL)
+
+    def test_write_that_dies_midway_keeps_the_previous_state(self):
+        monitor.save_state(self.path, curtailed_state())
+        with self.assertRaises(TypeError):  # json.dump fails after writing part of the file
+            monitor.save_state(self.path, {"state": monitor.STATE_NORMAL, "bad": object()})
+        self.assertEqual(monitor.load_state(self.path, False)["state"], monitor.STATE_CURTAILED)
+
+    def test_going_live_discards_state_from_dry_run_switches(self):
+        state = curtailed_state()
+        state.update(dry_run_switched=True, airtouch_host="10.0.0.77",
+                     inverter_state=monitor.STATE_CURTAILED)
+        monitor.save_state(self.path, state)
+        self.assertEqual(monitor.load_state(self.path, True), state)
+        with self.assertLogs(level="WARNING"):
+            live = monitor.load_state(self.path, False)
+        self.assertEqual(live, {"state": monitor.STATE_NORMAL, "we_turned_off": False,
+                                "last_action_ts": None, "airtouch_host": "10.0.0.77"})
 
 
 class AmberSiteCacheTests(unittest.TestCase):
@@ -495,6 +522,11 @@ class InverterTests(unittest.TestCase):
     def test_yesterdays_real_1500_interval_stops(self):
         new, _ = self.cycle({}, self.data(import_c=-11.9, export_cost=21.1))
         self.assertEqual(new["inverter_state"], monitor.STATE_CURTAILED)
+
+    def test_dry_run_stop_marks_the_state(self):
+        cfg = make_cfg(INVERTER_ENABLED="true", INVERTER_HOST="10.0.0.9", DRY_RUN="true")
+        new, _ = self.cycle({}, self.data(import_c=5.0, export_cost=33.0), cfg=cfg)
+        self.assertTrue(new["dry_run_switched"])
 
     def test_negative_import_alone_stops(self):
         new, inv = self.cycle({}, self.data(import_c=-1.0, export_cost=-40.0))

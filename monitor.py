@@ -178,20 +178,36 @@ STATE_NORMAL = "normal"
 STATE_CURTAILED = "curtailed"
 
 
-def load_state(path: str) -> dict:
-    if os.path.isfile(path):
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except (json.JSONDecodeError, OSError):
-            logging.warning("Could not read state file %s, starting fresh.", path)
-    return {"state": STATE_NORMAL, "we_turned_off": False, "last_action_ts": None}
+def load_state(path: str, dry_run: bool) -> dict:
+    fresh = {"state": STATE_NORMAL, "we_turned_off": False, "last_action_ts": None}
+    if not os.path.isfile(path):
+        return fresh
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            state = json.load(f)
+    except (json.JSONDecodeError, OSError):
+        logging.warning("Could not read state file %s, starting fresh.", path)
+        return fresh
+    # A dry-run switch moves the state without touching the hardware, so that
+    # state is wrong about the real AC and inverter once we go live.
+    if state.get("dry_run_switched") and not dry_run:
+        logging.warning("DRY_RUN is off: discarding the state left by dry-run switches.")
+        if "airtouch_host" in state:
+            fresh["airtouch_host"] = state["airtouch_host"]
+        return fresh
+    return state
 
 
 def save_state(path: str, state: dict) -> None:
+    # Write a temp file and swap it in, so a crash or power cut mid-write
+    # leaves the previous state instead of an empty file.
+    tmp = path + ".tmp"
     try:
-        with open(path, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(state, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
     except OSError as e:
         logging.error("Could not write state file %s: %s", path, e)
 
@@ -630,6 +646,8 @@ def evaluate_inverter(cfg: Config, state: dict, data: AmberData | None) -> dict:
             state["inverter_pending"] = True
             return False
         logging.warning("Inverter %s (reports: %s).", "STARTED" if turn_on else "STOPPED", label)
+        if cfg.dry_run:
+            state["dry_run_switched"] = True
         state["inverter_state"] = STATE_NORMAL if turn_on else STATE_CURTAILED
         state["inverter_last_action_ts"] = now_iso()
         return True
@@ -713,6 +731,8 @@ def _evaluate_ac(cfg: Config, state: dict, data: AmberData | None) -> dict:
             auto_discover=cfg.airtouch_auto_discover, cidr=cidr,
             first_read=state.setdefault("ac_first_read", {}))
         state.pop("ac_first_read")
+        if cfg.dry_run:
+            state["dry_run_switched"] = True
         if used != host:
             logging.warning("AirTouch address changed: %s -> %s. Remembering it.", host, used)
             state["airtouch_host"] = used
@@ -813,7 +833,7 @@ def main() -> int:
         logging.info("DRY RUN is ON: decisions are logged but the AC will not be switched. "
                      "Set DRY_RUN=false in .env when you are ready.")
 
-    state = load_state(cfg.state_file)
+    state = load_state(cfg.state_file, cfg.dry_run)
     logging.info("Loaded state: %s", state)
 
     while _running:
