@@ -209,6 +209,25 @@ class EvaluateOnceTests(unittest.TestCase):
                                   ac=(True, False, "10.0.0.77"))
         self.assertEqual(do_ac.call_args.args[0], "10.0.0.77")
 
+    def test_failed_curtail_keeps_first_power_reading_for_retry(self):
+        def dropped(*args, first_read, **kwargs):
+            first_read.setdefault("was_on", True)
+            raise RuntimeError("AC still ON after the command")
+
+        state, _ = self.run_cycle(self.cfg, normal_state(), make_data(120), ac_error=dropped)
+        self.assertEqual(state["ac_first_read"], {"was_on": True})
+        state, do_ac = self.run_cycle(self.cfg, state, make_data(120),
+                                      ac=(True, False, "10.0.0.5"))
+        self.assertEqual(do_ac.call_args.kwargs["first_read"], {"was_on": True})
+        self.assertTrue(state["we_turned_off"])
+        self.assertNotIn("ac_first_read", state)
+
+    def test_stale_power_reading_is_dropped_when_nothing_is_pending(self):
+        state = normal_state()
+        state["ac_first_read"] = {"was_on": True}
+        _, do_ac = self.run_cycle(self.cfg, state, make_data(120))
+        self.assertEqual(do_ac.call_args.kwargs["first_read"], {})
+
     # --- CURTAILED -> NORMAL ---
     def test_cheap_restores_when_we_turned_off(self):
         new, do_ac = self.run_cycle(self.cfg, curtailed_state(), make_data(70),
@@ -297,6 +316,49 @@ class AirTouchActionTests(unittest.TestCase):
                 monitor.do_airtouch("10.0.0.5", turn_on=False, mode=None, dry_run=False,
                                     retries=2, delay=0, auto_discover=False)
         self.assertEqual(len(calls), 2)
+
+    def switch(self, ac, first_read=None):
+        """Run do_airtouch (turn OFF) against a fake airtouch2 client holding `ac`."""
+        client = mock.MagicMock()
+        client.connect = mock.AsyncMock(return_value=True)
+        client.wait_for_ac = mock.AsyncMock()
+        client.stop = mock.AsyncMock()
+        client.aircons_by_id = {1: ac}
+        at2plus = types.ModuleType("airtouch2.at2plus")
+        at2plus.At2PlusClient = mock.MagicMock(return_value=client)
+        enums = types.ModuleType("airtouch2.protocol.at2plus.enums")
+        enums.AcSetMode = types.SimpleNamespace()
+        modules = {"airtouch2": types.ModuleType("airtouch2"), "airtouch2.at2plus": at2plus,
+                   "airtouch2.protocol": types.ModuleType("airtouch2.protocol"),
+                   "airtouch2.protocol.at2plus": types.ModuleType("airtouch2.protocol.at2plus"),
+                   "airtouch2.protocol.at2plus.enums": enums}
+        with mock.patch.dict(sys.modules, modules), \
+             mock.patch.object(monitor.asyncio, "sleep", mock.AsyncMock()):
+            return monitor.do_airtouch("10.0.0.5", turn_on=False, mode=None, dry_run=False,
+                                       retries=2, delay=0, auto_discover=False,
+                                       first_read=first_read)
+
+    def fake_ac(self, on, drops_commands=False):
+        ac = types.SimpleNamespace(on=on)
+        ac.is_on = lambda: ac.on
+
+        async def turn_off():
+            if not drops_commands:
+                ac.on = False
+        ac.turn_off = turn_off
+        return ac
+
+    def test_dropped_command_is_a_failure(self):
+        first_read = {}
+        with self.assertRaisesRegex(RuntimeError, "still ON"):
+            self.switch(self.fake_ac(on=True, drops_commands=True), first_read)
+        self.assertEqual(first_read, {"was_on": True})
+
+    def test_retry_reports_power_from_before_the_first_attempt(self):
+        # An earlier attempt switched the AC off but was not confirmed in time.
+        was_on, now_on, _ = self.switch(self.fake_ac(on=False), {"was_on": True})
+        self.assertTrue(was_on)
+        self.assertFalse(now_on)
 
 
 class StatePersistenceTests(unittest.TestCase):
